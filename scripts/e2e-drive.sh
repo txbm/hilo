@@ -297,4 +297,26 @@ wait_for "a committed symlink reaches devbox and git status is clean on both" li
 echo "== status"
 on_a status | sed 's/^/     /'
 on_b status | grep -E "^(drive|conflicts| )" | sed 's/^/     /'
+
+echo "== acknowledged data survives an abrupt anchor restart"
+echo durable >"$A/anchor-restart.txt"
+wait_for "peer observes the anchor's accepted write" has "$B/anchor-restart.txt" durable
+# Stop all existing replicas so none can republish their copy during recovery.
+for p in "${PIDS[@]:1}"; do
+    [ -n "$p" ] || continue
+    kill "$p"; wait "$p" 2>/dev/null || true
+done
+kill -KILL "${PIDS[0]}"; wait "${PIDS[0]}" 2>/dev/null || true
+PIDS=()
+mv "$A" "$A.offline"
+start a
+wait_for "anchor restarts with its original drive still offline" up a
+mkdir -p "$T/e/home" "$T/e/hilo" "$T/e/code" "$T/e/notes"
+CODE=$(on_a invite | awk '{print $3}')
+run_on e join "$CODE" --no-service --name fresh --folder "$T/e/code" >/dev/null
+start e
+wait_for "fresh peer can reach the restarted anchor" up e
+run_on e add "$T/e/notes" --as notes >/dev/null
+wait_for "fresh peer gets the acknowledged bytes from the anchor's journal and blobs" has "$T/e/notes/anchor-restart.txt" durable
+
 echo "PASS: $PASS checks"
