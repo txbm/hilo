@@ -417,7 +417,7 @@ pub mod tests {
         assert!(valid_branch("feat/x") && !valid_branch("a..b") && !valid_branch("-x"));
         // no known exclude here: what origin has is left out, not the whole history sent
         std::fs::write(b.join("a.txt"), "three").unwrap();
-        git(&b, &["commit", "-qam", "three"]).unwrap();
+        git(&b, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", "three"]).unwrap();
         let three = read_ref(&common_dir(&b).unwrap(), "main").unwrap();
         let bun = bundle(&b, &three, &["0".repeat(40)], &tmp).unwrap().unwrap();
         assert!(bun.split(|&c| c == b'\n').any(|l| l.starts_with(b"-")), "the bundle needs origin's commits");
