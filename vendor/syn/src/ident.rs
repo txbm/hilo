@@ -49,7 +49,7 @@ pub(crate) fn xid_ok(symbol: &str) -> bool {
 }
 
 #[cfg(feature = "parsing")]
-pub(crate) mod parsing {
+mod parsing {
     use crate::buffer::Cursor;
     use crate::error::Result;
     use crate::parse::{Parse, ParseStream};
@@ -57,8 +57,8 @@ pub(crate) mod parsing {
     use alloc::string::ToString;
     use proc_macro2::Ident;
 
-    pub(crate) fn accept_as_ident(repr: &str) -> bool {
-        match repr {
+    fn accept_as_ident(ident: &Ident) -> bool {
+        match ident.to_string().as_str() {
             "_" |
             // Based on https://doc.rust-lang.org/1.65.0/reference/keywords.html
             "abstract" | "as" | "async" | "await" | "become" | "box" | "break" |
@@ -78,7 +78,7 @@ pub(crate) mod parsing {
         fn parse(input: ParseStream) -> Result<Self> {
             input.step(|cursor| {
                 if let Some((ident, rest)) = cursor.ident() {
-                    if accept_as_ident(&ident.to_string()) {
+                    if accept_as_ident(&ident) {
                         Ok((ident, rest))
                     } else {
                         Err(cursor.error(format_args!(
@@ -96,7 +96,7 @@ pub(crate) mod parsing {
     impl Token for Ident {
         fn peek(cursor: Cursor) -> bool {
             if let Some((ident, _rest)) = cursor.ident() {
-                accept_as_ident(&ident.to_string())
+                accept_as_ident(&ident)
             } else {
                 false
             }

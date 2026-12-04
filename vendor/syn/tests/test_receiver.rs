@@ -18,17 +18,16 @@ fn test_by_value() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Typed(
-            Type::Path {
-                path: Path {
-                    segments: [
-                        PathSegment {
-                            ident: "Self",
-                        },
-                    ],
-                },
+        colon_token: Some,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Self",
+                    },
+                ],
             },
-        ),
+        },
     })
     "#);
 }
@@ -41,17 +40,16 @@ fn test_by_mut_value() {
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
         mutability: Some,
-        kind: ReceiverKind::Typed(
-            Type::Path {
-                path: Path {
-                    segments: [
-                        PathSegment {
-                            ident: "Self",
-                        },
-                    ],
-                },
+        colon_token: Some,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Self",
+                    },
+                ],
             },
-        ),
+        },
     })
     "#);
 }
@@ -63,19 +61,18 @@ fn test_by_ref() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Typed(
-            Type::Reference {
-                elem: Type::Path {
-                    path: Path {
-                        segments: [
-                            PathSegment {
-                                ident: "Self",
-                            },
-                        ],
-                    },
+        colon_token: Some,
+        ty: Type::Reference {
+            elem: Type::Path {
+                path: Path {
+                    segments: [
+                        PathSegment {
+                            ident: "Self",
+                        },
+                    ],
                 },
             },
-        ),
+        },
     })
     "#);
 }
@@ -87,30 +84,29 @@ fn test_by_box() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Typed(
-            Type::Path {
-                path: Path {
-                    segments: [
-                        PathSegment {
-                            ident: "Box",
-                            arguments: PathArguments::AngleBracketed {
-                                args: [
-                                    GenericArgument::Type(Type::Path {
-                                        path: Path {
-                                            segments: [
-                                                PathSegment {
-                                                    ident: "Self",
-                                                },
-                                            ],
-                                        },
-                                    }),
-                                ],
-                            },
+        colon_token: Some,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Box",
+                        arguments: PathArguments::AngleBracketed {
+                            args: [
+                                GenericArgument::Type(Type::Path {
+                                    path: Path {
+                                        segments: [
+                                            PathSegment {
+                                                ident: "Self",
+                                            },
+                                        ],
+                                    },
+                                }),
+                            ],
                         },
-                    ],
-                },
+                    },
+                ],
             },
-        ),
+        },
     })
     "#);
 }
@@ -122,30 +118,29 @@ fn test_by_pin() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Typed(
-            Type::Path {
-                path: Path {
-                    segments: [
-                        PathSegment {
-                            ident: "Pin",
-                            arguments: PathArguments::AngleBracketed {
-                                args: [
-                                    GenericArgument::Type(Type::Path {
-                                        path: Path {
-                                            segments: [
-                                                PathSegment {
-                                                    ident: "Self",
-                                                },
-                                            ],
-                                        },
-                                    }),
-                                ],
-                            },
+        colon_token: Some,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Pin",
+                        arguments: PathArguments::AngleBracketed {
+                            args: [
+                                GenericArgument::Type(Type::Path {
+                                    path: Path {
+                                        segments: [
+                                            PathSegment {
+                                                ident: "Self",
+                                            },
+                                        ],
+                                    },
+                                }),
+                            ],
                         },
-                    ],
-                },
+                    },
+                ],
             },
-        ),
+        },
     })
     "#);
 }
@@ -157,30 +152,29 @@ fn test_explicit_type() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Typed(
-            Type::Path {
-                path: Path {
-                    segments: [
-                        PathSegment {
-                            ident: "Pin",
-                            arguments: PathArguments::AngleBracketed {
-                                args: [
-                                    GenericArgument::Type(Type::Path {
-                                        path: Path {
-                                            segments: [
-                                                PathSegment {
-                                                    ident: "MyType",
-                                                },
-                                            ],
-                                        },
-                                    }),
-                                ],
-                            },
+        colon_token: Some,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Pin",
+                        arguments: PathArguments::AngleBracketed {
+                            args: [
+                                GenericArgument::Type(Type::Path {
+                                    path: Path {
+                                        segments: [
+                                            PathSegment {
+                                                ident: "MyType",
+                                            },
+                                        ],
+                                    },
+                                }),
+                            ],
                         },
-                    ],
-                },
+                    },
+                ],
             },
-        ),
+        },
     })
     "#);
 }
@@ -190,11 +184,19 @@ fn test_value_shorthand() {
     let TraitItemFn { sig, .. } = parse_quote! {
         fn value_shorthand(self);
     };
-    snapshot!(&sig.inputs[0], @"
+    snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Value,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Self",
+                    },
+                ],
+            },
+        },
     })
-    ");
+    "#);
 }
 
 #[test]
@@ -202,12 +204,20 @@ fn test_mut_value_shorthand() {
     let TraitItemFn { sig, .. } = parse_quote! {
         fn mut_value_shorthand(mut self);
     };
-    snapshot!(&sig.inputs[0], @"
+    snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
         mutability: Some,
-        kind: ReceiverKind::Value,
+        ty: Type::Path {
+            path: Path {
+                segments: [
+                    PathSegment {
+                        ident: "Self",
+                    },
+                ],
+            },
+        },
     })
-    ");
+    "#);
 }
 
 #[test]
@@ -215,14 +225,22 @@ fn test_ref_shorthand() {
     let TraitItemFn { sig, .. } = parse_quote! {
         fn ref_shorthand(&self);
     };
-    snapshot!(&sig.inputs[0], @"
+    snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Reference(
-            None,
-            None,
-        ),
+        reference: Some(None),
+        ty: Type::Reference {
+            elem: Type::Path {
+                path: Path {
+                    segments: [
+                        PathSegment {
+                            ident: "Self",
+                        },
+                    ],
+                },
+            },
+        },
     })
-    ");
+    "#);
 }
 
 #[test]
@@ -232,12 +250,23 @@ fn test_ref_shorthand_with_lifetime() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Reference(
-            Some(Lifetime {
+        reference: Some(Some(Lifetime {
+            ident: "a",
+        })),
+        ty: Type::Reference {
+            lifetime: Some(Lifetime {
                 ident: "a",
             }),
-            None,
-        ),
+            elem: Type::Path {
+                path: Path {
+                    segments: [
+                        PathSegment {
+                            ident: "Self",
+                        },
+                    ],
+                },
+            },
+        },
     })
     "#);
 }
@@ -247,14 +276,24 @@ fn test_ref_mut_shorthand() {
     let TraitItemFn { sig, .. } = parse_quote! {
         fn ref_mut_shorthand(&mut self);
     };
-    snapshot!(&sig.inputs[0], @"
+    snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Reference(
-            None,
-            Some,
-        ),
+        reference: Some(None),
+        mutability: Some,
+        ty: Type::Reference {
+            mutability: Some,
+            elem: Type::Path {
+                path: Path {
+                    segments: [
+                        PathSegment {
+                            ident: "Self",
+                        },
+                    ],
+                },
+            },
+        },
     })
-    ");
+    "#);
 }
 
 #[test]
@@ -264,12 +303,25 @@ fn test_ref_mut_shorthand_with_lifetime() {
     };
     snapshot!(&sig.inputs[0], @r#"
     FnArg::Receiver(Receiver {
-        kind: ReceiverKind::Reference(
-            Some(Lifetime {
+        reference: Some(Some(Lifetime {
+            ident: "a",
+        })),
+        mutability: Some,
+        ty: Type::Reference {
+            lifetime: Some(Lifetime {
                 ident: "a",
             }),
-            Some,
-        ),
+            mutability: Some,
+            elem: Type::Path {
+                path: Path {
+                    segments: [
+                        PathSegment {
+                            ident: "Self",
+                        },
+                    ],
+                },
+            },
+        },
     })
     "#);
 }

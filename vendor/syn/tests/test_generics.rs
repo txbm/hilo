@@ -68,6 +68,7 @@ fn test_split_for_impl() {
                             ident: "a",
                         },
                     ],
+                    eq_token: Some,
                     default: Some(Type::Tuple),
                 }),
             ],
@@ -86,7 +87,6 @@ fn test_split_for_impl() {
                         },
                         bounds: [
                             TypeParamBound::Trait(TraitBound {
-                                modifiers: TraitBoundModifiers,
                                 path: Path {
                                     segments: [
                                         PathSegment {
@@ -151,7 +151,6 @@ fn test_type_param_bound() {
     let tokens = quote!(Debug);
     snapshot!(tokens as TypeParamBound, @r#"
     TypeParamBound::Trait(TraitBound {
-        modifiers: TraitBoundModifiers,
         path: Path {
             segments: [
                 PathSegment {
@@ -165,8 +164,7 @@ fn test_type_param_bound() {
     let tokens = quote!(?Sized);
     snapshot!(tokens as TypeParamBound, @r#"
     TypeParamBound::Trait(TraitBound {
-        modifiers: TraitBoundModifiers,
-        maybe: Some,
+        modifier: TraitBoundModifier::Maybe,
         path: Path {
             segments: [
                 PathSegment {
@@ -189,7 +187,6 @@ fn test_type_param_bound() {
                 }),
             ],
         }),
-        modifiers: TraitBoundModifiers,
         path: Path {
             segments: [
                 PathSegment {
@@ -230,9 +227,7 @@ fn test_fn_precedence_in_where_clause() {
     snapshot!(input as ItemFn, @r#"
     ItemFn {
         vis: Visibility::Inherited,
-        modifiers: FnModifiers,
         sig: Signature {
-            safety: Safety::Default,
             ident: "f",
             generics: Generics {
                 lt_token: Some,
@@ -256,7 +251,6 @@ fn test_fn_precedence_in_where_clause() {
                             },
                             bounds: [
                                 TypeParamBound::Trait(TraitBound {
-                                    modifiers: TraitBoundModifiers,
                                     path: Path {
                                         segments: [
                                             PathSegment {
@@ -280,7 +274,6 @@ fn test_fn_precedence_in_where_clause() {
                                 }),
                                 Token![+],
                                 TypeParamBound::Trait(TraitBound {
-                                    modifiers: TraitBoundModifiers,
                                     path: Path {
                                         segments: [
                                             PathSegment {

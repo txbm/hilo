@@ -36,12 +36,13 @@
 /// use syn::{parse_quote, Generics, GenericParam};
 ///
 /// // Add a bound `T: HeapSize` to every type parameter T.
-/// fn add_trait_bounds(generics: &mut Generics) {
+/// fn add_trait_bounds(mut generics: Generics) -> Generics {
 ///     for param in &mut generics.params {
 ///         if let GenericParam::Type(type_param) = param {
-///             type_param.bounds.push(parse_quote!(::heapsize::HeapSize));
+///             type_param.bounds.push(parse_quote!(HeapSize));
 ///         }
 ///     }
+///     generics
 /// }
 /// ```
 ///
@@ -62,14 +63,12 @@
 /// - [`Pat`], [`Box<Pat>`] — parses the same as
 ///   `Pat::parse_multi_with_leading_vert`
 /// - [`Field`] — parses a named or unnamed struct field
-/// - [`Safety`] — parses the same as `Safety::parse_safe_or_unsafe`
 ///
 /// [`Vec<Attribute>`]: Attribute
 /// [`Vec<Arm>`]: Arm
 /// [`Vec<Stmt>`]: Block::parse_within
 /// [`Pat`]: Pat::parse_multi_with_leading_vert
 /// [`Box<Pat>`]: Pat::parse_multi_with_leading_vert
-/// [`Safety`]: Safety::parse_safe_or_unsafe
 ///
 /// # Panics
 ///
@@ -154,9 +153,9 @@ impl<T: Parse> ParseQuote for T {
 
 use crate::punctuated::Punctuated;
 #[cfg(any(feature = "full", feature = "derive"))]
-use crate::{attr, Attribute, Expr, Field, FieldModifiers, Ident, Type, Visibility};
+use crate::{attr, Attribute, Field, FieldMutability, Ident, Type, Visibility};
 #[cfg(feature = "full")]
-use crate::{Arm, Block, Pat, Safety, Stmt};
+use crate::{Arm, Block, Pat, Stmt};
 
 #[cfg(any(feature = "full", feature = "derive"))]
 impl ParseQuote for Attribute {
@@ -199,22 +198,13 @@ impl ParseQuote for Field {
 
         let ty: Type = input.parse()?;
 
-        let default = if is_named && input.peek(Token![=]) {
-            let eq_token: Token![=] = input.parse()?;
-            let expr: Expr = input.parse()?;
-            Some((eq_token, expr))
-        } else {
-            None
-        };
-
         Ok(Field {
             attrs,
             vis,
-            modifiers: FieldModifiers {},
+            mutability: FieldMutability::None,
             ident,
             colon_token,
             ty,
-            default,
         })
     }
 }
@@ -222,7 +212,7 @@ impl ParseQuote for Field {
 #[cfg(feature = "full")]
 impl ParseQuote for Pat {
     fn parse(input: ParseStream) -> Result<Self> {
-        Pat::parse_multi_with_leading_vert_and_guard(input)
+        Pat::parse_multi_with_leading_vert(input)
     }
 }
 
@@ -236,13 +226,6 @@ impl ParseQuote for Box<Pat> {
 impl<T: Parse, P: Parse> ParseQuote for Punctuated<T, P> {
     fn parse(input: ParseStream) -> Result<Self> {
         Self::parse_terminated(input)
-    }
-}
-
-#[cfg(feature = "full")]
-impl ParseQuote for Safety {
-    fn parse(input: ParseStream) -> Result<Self> {
-        Safety::parse_safe_or_unsafe(input)
     }
 }
 
