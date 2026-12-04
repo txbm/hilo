@@ -36,6 +36,30 @@ pub enum Msg {
     Scope { unit: String, prefix: String, ro: bool },
 }
 
+impl Msg {
+    /// Estimate heap retained by the message plus its writer encoding. The
+    /// queue also has an independent count limit for many small messages.
+    pub fn queue_cost(&self) -> usize {
+        let data = |d: &Data| match d {
+            Data::Full(v) | Data::Delta(v) => v.capacity(),
+            _ => 0,
+        };
+        let heap = match self {
+            Self::Op(o) => o.wt.capacity() + o.path.capacity() + o.origin.capacity() + data(&o.data),
+            Self::Reject(r) => r.wt.capacity() + r.path.capacity() + r.origin.capacity() + data(&r.data),
+            Self::Claim { wt, path, session } | Self::Release { wt, path, session } => wt.capacity() + path.capacity() + session.capacity(),
+            Self::Lease(l) => l.wt.capacity() + l.path.capacity() + l.session.capacity() + l.machine.capacity(),
+            Self::NeedFull { wt, path } => wt.capacity() + path.capacity(),
+            Self::Scope { unit, prefix, .. } => unit.capacity() + prefix.capacity(),
+            Self::Hello { name, .. } => name.capacity(),
+            Self::Resync { wt } => wt.capacity(),
+            Self::Peers(names) => names.capacity() * std::mem::size_of::<String>() + names.iter().map(String::capacity).sum::<usize>(),
+            _ => 0,
+        };
+        512usize.saturating_add(heap.saturating_mul(2))
+    }
+}
+
 #[derive(Default)]
 pub struct W(pub Vec<u8>);
 impl W {

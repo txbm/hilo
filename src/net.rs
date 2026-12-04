@@ -8,6 +8,7 @@ use std::collections::VecDeque;
 use std::io::{self, Write};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const PROLOGUE: &[u8] = b"hilo/1";
@@ -231,29 +232,71 @@ fn key(m: &Msg) -> Option<(String, String)> {
     }
 }
 
+/// A reservation follows a message until it leaves the queue, including while
+/// the writer is sending chunks. Count and byte limits protect different workloads.
+pub struct Budget {
+    limit: (usize, usize),
+    used: Mutex<(usize, usize)>,
+}
+
+impl Budget {
+    pub fn new(messages: usize, bytes: usize) -> Arc<Self> {
+        Arc::new(Self { limit: (messages, bytes), used: Mutex::new((0, 0)) })
+    }
+
+    pub fn reserve(self: &Arc<Self>, bytes: usize) -> Option<Reservation> {
+        let mut used = self.used.lock().unwrap();
+        let next = used.1.checked_add(bytes)?;
+        if used.0 >= self.limit.0 || next > self.limit.1 {
+            return None;
+        }
+        *used = (used.0 + 1, next);
+        Some(Reservation(self.clone(), bytes))
+    }
+}
+
+pub struct Reservation(Arc<Budget>, usize);
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut used = self.0.used.lock().unwrap();
+        *used = (used.0 - 1, used.1 - self.1);
+    }
+}
+
+pub struct Packet(pub Msg, pub Option<Reservation>);
+
+impl From<Msg> for Packet {
+    fn from(m: Msg) -> Self {
+        Self(m, None)
+    }
+}
+
 struct Out {
     key: Option<(String, String)>,
     enc: Vec<u8>,
     off: usize,
+    _reservation: Option<Reservation>,
 }
 
-pub fn spawn_writer(mut s: TcpStream, mut c: SendCipher, rx: Receiver<Msg>) {
+pub fn spawn_writer<T: Into<Packet> + Send + 'static>(mut s: TcpStream, mut c: SendCipher, rx: Receiver<T>) {
     std::thread::spawn(move || {
         let mut q: VecDeque<Out> = VecDeque::new();
         let mut closed = false;
         let res = (|| -> io::Result<()> {
             loop {
-                // Take everything already queued; small messages for untouched keys go first.
-                loop {
+                // Small messages for untouched keys go first, but a continuously
+                // replenished inbox must not starve the chunk already in flight.
+                for _ in 0..64 {
                     let m = if q.is_empty() && !closed {
                         match rx.recv_timeout(PING) {
-                            Ok(m) => m,
-                            Err(RecvTimeoutError::Timeout) => Msg::Ping,
+                            Ok(m) => m.into(),
+                            Err(RecvTimeoutError::Timeout) => Msg::Ping.into(),
                             Err(RecvTimeoutError::Disconnected) => return Ok(()),
                         }
                     } else {
                         match rx.try_recv() {
-                            Ok(m) => m,
+                            Ok(m) => m.into(),
                             Err(TryRecvError::Empty) => break,
                             Err(TryRecvError::Disconnected) => {
                                 closed = true;
@@ -261,6 +304,7 @@ pub fn spawn_writer(mut s: TcpStream, mut c: SendCipher, rx: Receiver<Msg>) {
                             }
                         }
                     };
+                    let Packet(m, reservation) = m;
                     let enc = wire::encode(&m);
                     let control = matches!(m, Msg::Ping | Msg::Lease(_) | Msg::Claim { .. } | Msg::Release { .. } | Msg::Time { .. } | Msg::Peers(_));
                     let k = key(&m);
@@ -269,7 +313,7 @@ pub fn spawn_writer(mut s: TcpStream, mut c: SendCipher, rx: Receiver<Msg>) {
                         send_part(&mut s, &mut c, 0, &enc)?;
                     } else {
                         // ponytail: a non-overtaking small message waits behind the whole big one.
-                        q.push_back(Out { key: if control { None } else { k.or(Some((String::new(), "\0".into()))) }, enc, off: 0 });
+                        q.push_back(Out { key: if control { None } else { k.or(Some((String::new(), "\0".into()))) }, enc, off: 0, _reservation: reservation });
                     }
                 }
                 let Some(o) = q.front_mut() else {

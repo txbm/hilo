@@ -1988,7 +1988,7 @@ pub fn run() -> io::Result<()> {
             // The local replica talks to the anchor in-process, through the same messages.
             let (otx, orx) = channel::<Msg>();
             let (ctx, crx) = channel::<Msg>();
-            atx.send(anchor::In::Connect { id: 0, tx: ctx, key: crate::noise::public_key(&key), ip: String::new(), stream: None }).ok();
+            atx.send(anchor::In::Connect { id: 0, tx: anchor::PeerQueue::Local(ctx), key: crate::noise::public_key(&key), ip: String::new(), stream: None }).ok();
             let a2 = atx.clone();
             std::thread::spawn(move || orx.into_iter().all(|m| a2.send(anchor::In::Msg(0, m)).is_ok()));
             let t = tx.clone();

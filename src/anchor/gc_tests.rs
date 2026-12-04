@@ -102,9 +102,30 @@ fn anchor_does_not_append_a_record_if_its_blob_cannot_be_written() {
     assert_eq!(log.metadata().unwrap().len(), 0);
 }
 
+#[test]
+fn an_over_budget_peer_is_disconnected_while_queued_messages_keep_their_credit() {
+    use std::io::Read;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut remote = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (stream, _) = listener.accept().unwrap();
+    remote.set_read_timeout(Some(std::time::Duration::from_secs(2))).unwrap();
+    let budget = net::Budget::new(1, Msg::Ping.queue_cost());
+    let (tx, rx) = channel();
+    let peer = Client { tx: PeerQueue::Remote(tx, budget.clone()), key: [0; 32], name: "slow".into(), ready: true,
+        stream: Some(stream), env: false, token: None, scope: None, ro: false };
+    assert!(peer.send(Msg::Ping));
+    let packet = rx.try_recv().unwrap();
+    assert!(!peer.send(Msg::Ping));
+    assert_eq!(remote.read(&mut [0; 1]).unwrap(), 0);
+    assert!(budget.reserve(0).is_none());
+    drop(packet);
+    assert!(budget.reserve(Msg::Ping.queue_cost() + 1).is_none());
+    assert!(budget.reserve(Msg::Ping.queue_cost()).is_some());
+}
+
 fn connect(core: &mut Core, id: u64) -> Receiver<Msg> {
     let (tx, rx) = channel();
-    core.handle(In::Connect { id, tx, key: [id as u8; 32], ip: "-".into(), stream: None });
+    core.handle(In::Connect { id, tx: PeerQueue::Local(tx), key: [id as u8; 32], ip: "-".into(), stream: None });
     rx
 }
 
@@ -743,7 +764,7 @@ fn tick_counts_and_runs_gc_every_gc_ticks() {
 /// The local daemon's own connection (id 0) says Hello: the ops of its catch-up.
 fn local_catch_up(tx: &std::sync::mpsc::Sender<In>) -> Vec<Op> {
     let (ctx, crx) = channel();
-    assert!(tx.send(In::Connect { id: 0, tx: ctx, key: [0; 32], ip: "-".into(), stream: None }).is_ok(), "the anchor's thread is gone");
+    assert!(tx.send(In::Connect { id: 0, tx: PeerQueue::Local(ctx), key: [0; 32], ip: "-".into(), stream: None }).is_ok(), "the anchor's thread is gone");
     assert!(tx.send(In::Msg(0, Msg::Hello { last_seq: 0, name: "local".into() })).is_ok(), "the anchor's thread is gone");
     let mut ops = vec![];
     loop {

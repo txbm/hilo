@@ -19,8 +19,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 pub enum In {
-    Connect { id: u64, tx: Sender<Msg>, key: [u8; 32], ip: String, stream: Option<TcpStream> },
+    Connect { id: u64, tx: PeerQueue, key: [u8; 32], ip: String, stream: Option<TcpStream> },
     Msg(u64, Msg),
+    RemoteMsg(u64, Msg, net::Reservation),
     Gone(u64),
     /// From the local daemon: unpair a machine; replies with the shared keys it had seen.
     Unpair(String, Sender<Result<Vec<String>, String>>),
@@ -38,10 +39,26 @@ fn unix_now() -> u64 {
 }
 
 const MAX_UNAUTH: usize = 16;
+const MAX_CONNECTIONS: usize = 32;
+const QUEUE_BYTES: usize = 256 * 1024 * 1024;
 const DELTA_MIN: usize = 4096;
 
+pub enum PeerQueue {
+    Local(Sender<Msg>),
+    Remote(Sender<net::Packet>, Arc<net::Budget>),
+}
+
+impl PeerQueue {
+    fn send(&self, msg: Msg) -> bool {
+        match self {
+            Self::Local(tx) => tx.send(msg).is_ok(),
+            Self::Remote(tx, budget) => budget.reserve(msg.queue_cost()).is_some_and(|slot| tx.send(net::Packet(msg, Some(slot))).is_ok()),
+        }
+    }
+}
+
 struct Client {
-    tx: Sender<Msg>,
+    tx: PeerQueue,
     key: [u8; 32],
     name: String,
     ready: bool, // Hello seen and caught up: receives broadcasts
@@ -72,7 +89,13 @@ impl Client {
         if key.is_some_and(|(w, p)| !self.sees(w, p)) {
             return true;
         }
-        self.tx.send(m).is_ok()
+        if self.tx.send(m) {
+            return true;
+        }
+        if let Some(stream) = &self.stream {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+        false
     }
 }
 
@@ -449,6 +472,7 @@ impl Core {
                 let _ = reply.send(self.unpair(&name));
             }
             In::Msg(id, m) => self.on_msg(id, m),
+            In::RemoteMsg(id, m, _reservation) => self.on_msg(id, m),
         }
     }
 
@@ -478,7 +502,11 @@ impl Core {
                 let c = &self.clients[&id];
                 for (k, seq, h) in self.seq.since(last_seq).into_iter().filter(|e| c.sees(&e.0 .0, &e.0 .1)) {
                     match self.latest(&k, seq, h, true) {
-                        Ok(op) => self.to(id, Msg::Op(op)),
+                        Ok(op) => {
+                            if !c.send(Msg::Op(op)) {
+                                return;
+                            }
+                        }
                         Err(e) => log!("anchor: missing blob for {}: {e}", k.1),
                     }
                 }
@@ -644,20 +672,26 @@ pub fn start(listen: &str, key: [u8; 32]) -> io::Result<Sender<In>> {
     std::thread::spawn(move || {
         let unauth = Arc::new(AtomicUsize::new(0));
         let ids = Arc::new(AtomicU64::new(1));
+        let connections = net::Budget::new(MAX_CONNECTIONS, 0);
+        let inbox = net::Budget::new(1024, QUEUE_BYTES);
         for s in listener.incoming().flatten() {
+            let Some(connection) = connections.reserve(0) else { continue };
             if unauth.fetch_add(1, Ordering::SeqCst) >= MAX_UNAUTH {
                 unauth.fetch_sub(1, Ordering::SeqCst);
                 continue;
             }
-            let (atx, unauth, ids) = (atx.clone(), unauth.clone(), ids.clone());
+            let (atx, unauth, ids, inbox) = (atx.clone(), unauth.clone(), ids.clone(), inbox.clone());
             // each connection is its own thread: a panic there doesn't take the daemon down
-            std::thread::spawn(move || serve(s, key, atx, unauth, ids));
+            std::thread::spawn(move || {
+                let _connection = connection;
+                serve(s, key, atx, unauth, ids, inbox);
+            });
         }
     });
     Ok(tx)
 }
 
-fn serve(mut s: TcpStream, key: [u8; 32], atx: Sender<In>, unauth: Arc<AtomicUsize>, ids: Arc<AtomicU64>) {
+fn serve(mut s: TcpStream, key: [u8; 32], atx: Sender<In>, unauth: Arc<AtomicUsize>, ids: Arc<AtomicU64>, inbox: Arc<net::Budget>) {
     let peer = s.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let _ = s.set_nodelay(true);
     let _ = s.set_write_timeout(Some(net::HANDSHAKE_TIMEOUT));
@@ -708,8 +742,11 @@ fn serve(mut s: TcpStream, key: [u8; 32], atx: Sender<In>, unauth: Arc<AtomicUsi
     let (ctx, crx) = channel();
     let (Ok(w), Ok(k)) = (s.try_clone(), s.try_clone()) else { return };
     net::spawn_writer(w, tx, crx);
-    let _ = atx.send(In::Connect { id, tx: ctx, key: remote, ip: peer.clone(), stream: Some(k) });
-    let _ = net::read_loop(&mut s, rx, |m| atx.send(In::Msg(id, m)).is_ok());
+    let tx = PeerQueue::Remote(ctx, net::Budget::new(8192, QUEUE_BYTES));
+    let _ = atx.send(In::Connect { id, tx, key: remote, ip: peer.clone(), stream: Some(k) });
+    let _ = net::read_loop(&mut s, rx, |m| {
+        inbox.reserve(m.queue_cost()).is_some_and(|slot| atx.send(In::RemoteMsg(id, m, slot)).is_ok())
+    });
     let _ = atx.send(In::Gone(id));
     let _ = s.shutdown(std::net::Shutdown::Both);
     log!("anchor: {} ({peer}) disconnected", &hex(&remote)[..8]);
@@ -770,7 +807,7 @@ mod tests {
         let mut core = Core { seq, origins, log, clients: HashMap::new(), leases: lease::Table::default(), sessions: HashMap::new(), ticks: 0 };
         let connect = |core: &mut Core, id: u64| {
             let (tx, rx) = channel();
-            core.handle(In::Connect { id, tx, key: [id as u8; 32], ip: "-".into(), stream: None });
+            core.handle(In::Connect { id, tx: PeerQueue::Local(tx), key: [id as u8; 32], ip: "-".into(), stream: None });
             rx
         };
         let (w, s, r, x, p) = (1, 2, 3, 4, 5); // writer (no scope), scoped, scoped read-only, expired, one repo
