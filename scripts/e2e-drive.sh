@@ -124,16 +124,22 @@ wait_for "the restored version syncs to mac" has "$A/c.txt" "devbox's version"
 echo "== a version from outside the history is kept before hilo overwrites it"
 # devbox's history is lost (pruned, or from before hilo kept one): the copy on disk has no record
 kill "$PB"; wait "$PB" 2>/dev/null || true; PIDS[1]=
+cp "$B/a.txt" "$T/before-a.txt"
+BEFORE_HASH=$(python3 -c 'import hashlib, pathlib, sys; print(hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())' "$T/before-a.txt")
 rm -rf "$T/b/hilo/store"
 start b
 wait_for "devbox back up" up b
 wait_for "devbox settled again" synced b
 echo "mac again" >"$A/a.txt"
 wait_for "the edit reaches devbox" has "$B/a.txt" "mac again"
-on_b log "$B/a.txt" | sed 's/^/     /'
-on_b log "$B/a.txt" | grep -q " replaced " || fail "devbox kept what was on disk as replaced"
-ok "devbox's log has the replaced version"
-on_b log "$B/a.txt" | grep -q " remote " || fail "remote entry"
+HISTORY=$(on_b log "$B/a.txt")
+printf '%s\n' "$HISTORY" | sed 's/^/     /'
+# The startup scan can record the existing file before the remote edit arrives.
+# What matters here is the exact previous bytes and their history entry, not its kind.
+printf '%s\n' "$HISTORY" | grep -q " ${BEFORE_HASH:0:8}$" || fail "devbox history is missing the previous version"
+cmp -s "$T/before-a.txt" "$T/b/hilo/store/objects/$BEFORE_HASH" || fail "devbox lost the previous bytes"
+ok "devbox's history preserves the exact previous version"
+printf '%s\n' "$HISTORY" | grep -q " remote " || fail "remote entry"
 on_a log "$A/a.txt" | grep -q " local " || fail "local entry on mac"
 on_a log "$A/a.txt" | sed 's/^/     /'
 ok "logs show local and remote entries"
