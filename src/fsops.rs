@@ -3,11 +3,8 @@
 use crate::crypto::{hex, random};
 #[cfg(unix)]
 use std::ffi::{c_char, c_int, CString};
-#[cfg(unix)]
 use std::fs::File;
-use std::io::{self, Write};
-#[cfg(unix)]
-use std::io::Read;
+use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 #[cfg(unix)]
@@ -307,6 +304,50 @@ pub fn read(root: &Path, rel: &str) -> io::Result<Option<Vec<u8>>> {
         return Ok(Some(d));
     }
     Err(io::Error::new(io::ErrorKind::Interrupted, "kept changing while read"))
+}
+
+/// Open the rooted read target without following its final component. The Unix
+/// implementation holds directory descriptors for the entire walk.
+#[cfg(unix)]
+pub fn read_regular(root: &Path, rel: &str) -> io::Result<Vec<u8>> {
+    let (dir, _, name) = open_parent(root, rel, false)?;
+    let fd = open_at(&dir, &name, c::O_NONBLOCK, 0)?;
+    bounded_file(File::from(fd), MAX_FILE)
+}
+
+#[cfg(windows)]
+pub fn read_regular(root: &Path, rel: &str) -> io::Result<Vec<u8>> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    let (dir, name) = open_parent(root, rel, false)?;
+    let f = std::fs::OpenOptions::new().read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(dir.join(name))?;
+    if f.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "refusing to read a reparse point"));
+    }
+    bounded_file(f, MAX_FILE)
+}
+
+fn bounded_file(f: File, max: u64) -> io::Result<Vec<u8>> {
+    let m = f.metadata()?;
+    if m.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    if !m.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if m.len() > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("too large ({} bytes)", m.len())));
+    }
+    let mut data = Vec::new();
+    f.take(max + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > max {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("too large ({} bytes)", data.len())));
+    }
+    Ok(data)
 }
 
 /// The payload of the symlink at `p` (Windows' `\` read back as `/`).

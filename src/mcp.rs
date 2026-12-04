@@ -164,18 +164,22 @@ fn call_tool(name: &str, args: &Json, session: &str, call: Call) -> (bool, Strin
             return (false, r.unwrap_or_else(|_| format!("{NOT_RUNNING}; go ahead")));
         }
         "read" => locate(call, &path).and_then(|(root, rel)| {
-            let p = root.join(&rel);
-            let m = std::fs::metadata(&p);
-            if rel.is_empty() || m.as_ref().is_ok_and(|m| m.is_dir()) {
+            // locate canonicalizes; this diagnostic is for the leaf originally requested.
+            // The rooted descriptor read below enforces no-follow on the resolved path.
+            let leaf = path.trim_end_matches(std::path::is_separator);
+            if std::fs::symlink_metadata(leaf).is_ok_and(|m| m.is_symlink()) {
+                return Err(format!("{path} is a symlink: read does not follow links"));
+            }
+            if rel.is_empty() {
                 return Err(format!("{path} is a folder: use list"));
             }
             if is_secret(&rel) {
                 return Err(format!("{rel}: secret files are not readable here (hilo keeps .env values in its vault)"));
             }
-            match m {
-                Ok(m) if !m.is_file() => Err(format!("{rel}: not a regular file")), // a FIFO would block forever
-                Ok(m) if m.len() > fsops::MAX_FILE => Err(format!("{rel}: too large ({} bytes)", m.len())),
-                _ => std::fs::read(&p).map_err(|e| format!("{rel}: {e}")).map(|d| render(&d, num(args, "offset").unwrap_or(1), num(args, "limit"))),
+            match fsops::read_regular(&root, &rel) {
+                Ok(d) => Ok(render(&d, num(args, "offset").unwrap_or(1), num(args, "limit"))),
+                Err(e) if e.kind() == io::ErrorKind::IsADirectory => Err(format!("{path} is a folder: use list")),
+                Err(e) => Err(format!("{rel}: {e}")),
             }
         }),
         "write" => (|| {
@@ -279,6 +283,9 @@ pub fn run() -> i32 {
     let _ = call(&["release", &session]);
     0
 }
+
+#[cfg(test)]
+mod symlink_tests;
 
 #[cfg(test)]
 mod tests {
