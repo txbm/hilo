@@ -64,6 +64,44 @@ fn new_core() -> Core {
     Core { seq, origins, log, clients: HashMap::new(), leases: lease::Table::default(), sessions: HashMap::new(), ticks: 0 }
 }
 
+#[test]
+fn a_persisted_op_survives_reopen_and_torn_tail() {
+    let _home = Home::new();
+    let (_, _, mut log) = open_log().unwrap();
+    let mut op = write(NOTES, "a.txt", NONE, b"previously acknowledged");
+    op.seq = 1;
+    persist_op(&mut log, &op).unwrap();
+    let end = log.metadata().unwrap().len();
+    log.write_all(&2u64.to_be_bytes()).unwrap();
+    drop(log);
+    let (seq, _, log) = open_log().unwrap();
+    assert_eq!(seq.current(NOTES, "a.txt"), op.new);
+    assert_eq!(read_blob(&op.new).unwrap().unwrap(), b"previously acknowledged");
+    assert_eq!(log.metadata().unwrap().len(), end);
+}
+
+#[test]
+fn anchor_does_not_truncate_a_malformed_record() {
+    let _home = Home::new();
+    let path = config::path("anchor/log2");
+    let mut record = W::default();
+    record.u64(1).bytes(&[0xff]).str("a.txt").hash(&NONE).str("writer");
+    std::fs::write(&path, &record.0).unwrap();
+    assert!(matches!(open_log(), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+    assert_eq!(std::fs::read(&path).unwrap(), record.0);
+}
+
+#[test]
+fn anchor_does_not_append_a_record_if_its_blob_cannot_be_written() {
+    let _home = Home::new();
+    let (_, _, mut log) = open_log().unwrap();
+    let mut op = write(NOTES, "a.txt", NONE, b"not acknowledged");
+    op.seq = 1;
+    std::fs::create_dir(blob_path(&op.new).with_extension("tmp")).unwrap();
+    assert!(persist_op(&mut log, &op).is_err());
+    assert_eq!(log.metadata().unwrap().len(), 0);
+}
+
 fn connect(core: &mut Core, id: u64) -> Receiver<Msg> {
     let (tx, rx) = channel();
     core.handle(In::Connect { id, tx, key: [id as u8; 32], ip: "-".into(), stream: None });

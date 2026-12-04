@@ -12,7 +12,7 @@ use crate::vault;
 use crate::wire::{Msg, Rd, MAX_MSG, W};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -97,35 +97,65 @@ fn read_blob(h: &Hash) -> io::Result<Option<Vec<u8>>> {
     if *h == NONE { Ok(None) } else { std::fs::read(blob_path(h)).map(Some) }
 }
 
+// std cannot open a directory for flushing on Windows.
+fn sync_directory(path: &str) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(config::path(path))?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn write_blob(h: &Hash, d: &[u8]) -> io::Result<()> {
     let p = blob_path(h);
-    if p.exists() {
-        return Ok(());
+    if p.try_exists()? {
+        return sync_directory("anchor/blobs");
     }
-    // durable before it gets its name: a blob that exists is never written again
     let tmp = p.with_extension("tmp");
     let mut f = File::create(&tmp)?;
     f.write_all(d)?;
     f.sync_all()?;
-    std::fs::rename(tmp, p)
+    std::fs::rename(tmp, p)?;
+    sync_directory("anchor/blobs")
 }
 
-/// Replays the log; a torn tail from a crash is cut off.
+fn persist_op(log: &mut File, op: &Op) -> io::Result<()> {
+    if let Some(data) = op.data.content().flatten() {
+        write_blob(&op.new, data)?;
+    }
+    let mut w = W::default();
+    w.u64(op.seq).str(&op.wt).str(&op.path).hash(&op.new).str(&op.origin);
+    log.write_all(&w.0)?;
+    log.sync_all()
+}
+
+/// Replays the journal, truncating only an incomplete trailing record.
 fn open_log() -> io::Result<(Sequencer, HashMap<Key, String>, File)> {
     let p = config::path("anchor/log2");
-    let bytes = std::fs::read(&p).unwrap_or_default();
+    let mut f = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&p)?;
+    let mut bytes = Vec::new();
+    f.read_to_end(&mut bytes)?;
     let mut seq = Sequencer::default();
     let mut origins = HashMap::new();
     let mut good = 0;
     let mut r = Rd(&bytes);
-    while let Some((s, wt, path, h, origin)) = (|| Some((r.u64()?, r.str()?, r.str()?, r.hash()?, r.str()?)))() {
+    let text = |s: &[u8]| String::from_utf8(s.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+    while let Some((s, wt, path, h, origin)) = (|| Some((r.u64()?, r.bytes()?, r.bytes()?, r.hash()?, r.bytes()?)))() {
+        if s <= seq.seq {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "anchor journal sequence did not increase"));
+        }
+        let (wt, path, origin) = (text(wt)?, text(path)?, text(origin)?);
         seq.seq = s;
         seq.state.insert((wt.clone(), path.clone()), (s, h));
         origins.insert((wt, path), origin);
         good = bytes.len() - r.0.len();
     }
-    let mut f = OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
-    f.set_len(good as u64)?;
+    if good != bytes.len() {
+        f.set_len(good as u64)?;
+    }
+    f.sync_all()?;
+    sync_directory("anchor")?;
+    sync_directory("")?;
     f.seek(io::SeekFrom::End(0))?;
     Ok((seq, origins, f))
 }
@@ -166,11 +196,6 @@ fn compact_log(seq: &Sequencer, origins: &HashMap<Key, String>) -> io::Result<Fi
     f.write_all(&w.0)?;
     f.sync_all()?;
     std::fs::rename(&tmp, &p)?;
-    // best effort, and Windows can't open a directory as a file
-    #[cfg(unix)]
-    if let Err(e) = File::open(config::path("anchor")).and_then(|d| d.sync_all()) {
-        log!("anchor: cannot sync the anchor directory: {e}");
-    }
     Ok(f)
 }
 
@@ -296,12 +321,7 @@ impl Core {
         match self.seq.submit(&mut op) {
             Ok(_) => {
                 op.t_seq = now_ms();
-                let stored = op.data.content().flatten().map_or(Ok(()), |d| write_blob(&op.new, d)).and_then(|_| {
-                    let mut w = W::default();
-                    w.u64(op.seq).str(&op.wt).str(&op.path).hash(&op.new).str(&op.origin);
-                    self.log.write_all(&w.0)
-                });
-                if let Err(e) = stored {
+                if let Err(e) = persist_op(&mut self.log, &op) {
                     // ponytail: memory and disk now disagree; the anchor exits rather than serve a lie.
                     log!("anchor: cannot persist: {e}");
                     std::process::exit(1);
@@ -342,6 +362,10 @@ impl Core {
         let after = match compact_log(&self.seq, &self.origins) {
             Ok(f) => {
                 self.log = f;
+                if let Err(e) = sync_directory("anchor") {
+                    log!("anchor: cannot sync the compacted journal directory: {e}; skipping blob collection");
+                    return;
+                }
                 self.seq.state.len()
             }
             Err(e) => {
