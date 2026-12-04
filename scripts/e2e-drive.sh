@@ -11,6 +11,7 @@ set -euo pipefail
 
 [ $# -eq 1 ] || { echo "usage: $0 PATH/TO/hilo" >&2; exit 2; }
 HILO=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+STAGED_SYNC=$(cd "$(dirname "$0")" && pwd)/staged-sync.py
 T=$(mktemp -d "${TMPDIR:-/tmp}/hilo-e2e.XXXXXX")
 T=$(cd "$T" && pwd -P)
 PIDS=()
@@ -297,6 +298,26 @@ wait_for "a committed symlink reaches devbox and git status is clean on both" li
 echo "== status"
 on_a status | sed 's/^/     /'
 on_b status | grep -E "^(drive|conflicts| )" | sed 's/^/     /'
+
+echo "== staged configuration and a Pi handoff on the shared drive"
+for m in a b; do
+    printf '{"terminal.conf":".terminal.conf"}\n' >"$T/$m/home/sync-profile.json"
+done
+stage_a() { HOME="$T/a/home" python3 "$STAGED_SYNC" --stage "$A" --profile "$T/a/home/sync-profile.json" "$@"; }
+stage_b() { HOME="$T/b/home" python3 "$STAGED_SYNC" --stage "$B" --profile "$T/b/home/sync-profile.json" "$@"; }
+printf 'red\n' >"$T/a/home/.terminal.conf"
+printf 'blue\n' >"$T/b/home/.terminal.conf"
+REVISION=$(stage_a publish-config terminal.conf)
+wait_for "config is staged on the other peer" has "$B/configs/terminal.conf" red
+has "$T/b/home/.terminal.conf" blue || fail "sync modified an active config without approval"
+review=$(stage_b review-config terminal.conf)
+printf '%s\n' "$review" | grep -q "SHA-256: $REVISION" || fail "review reported a different revision"
+stage_b apply-config terminal.conf --sha256 "$REVISION" >/dev/null
+has "$T/b/home/.terminal.conf" red || fail "reviewed config was not applied"
+ok "only the reviewed config revision is applied"
+printf '{"type":"session","id":"test-handoff"}\n' >"$T/a/home/export.jsonl"
+SNAPSHOT=$(stage_a publish-session "$T/a/home/export.jsonl")
+wait_for "the Pi snapshot arrives byte-for-byte" cmp -s "$T/a/home/export.jsonl" "$B/$SNAPSHOT"
 
 echo "== acknowledged data survives an abrupt anchor restart"
 echo durable >"$A/anchor-restart.txt"
