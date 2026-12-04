@@ -23,7 +23,7 @@ jobs:
       # secrets can't be read in `if:`; this can
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools
       - run: rustup target add ${{ matrix.target }}
@@ -50,10 +50,10 @@ jobs:
       - run: |
           mkdir dist
           tar -C target/${{ matrix.target }}/release -czf dist/hilo-${{ matrix.target }}.tar.gz hilo
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/hilo-${{ matrix.target }}.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hilo-${{ matrix.target }}
           path: dist/
@@ -65,7 +65,7 @@ jobs:
     env:
       HAS_APPLE_CERT: ${{ secrets.APPLE_CERT_P12_BASE64 != '' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
       - name: Keychain with the signing certificate
         if: env.HAS_APPLE_CERT == 'true'
         env:
@@ -78,11 +78,13 @@ jobs:
           security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
           security list-keychains -s build.keychain
           security unlock-keychain -p ci build.keychain
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.13"
+      - run: rustup toolchain install 1.100.1 --profile minimal
       - run: app/bundle.sh
         env:
+          RUSTUP_TOOLCHAIN: "1.100.1"
           SIGN_ID: ${{ env.HAS_APPLE_CERT == 'true' && secrets.APPLE_IDENTITY || '' }}
       - name: Notarize
         if: env.HAS_APPLE_CERT == 'true'
@@ -93,10 +95,10 @@ jobs:
         run: |
           xcrun notarytool submit app/dist/hilo-macos.dmg --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --wait
           xcrun stapler staple app/dist/hilo-macos.dmg
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: app/dist/hilo-macos.dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: hilo-macos-app
           path: app/dist/hilo-macos.dmg
@@ -105,14 +107,14 @@ jobs:
     needs: [build, mac-app]
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
       - run: cd dist && sha256sum hilo-*.tar.gz hilo-macos.dmg > SHA256SUMS
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
           subject-path: dist/SHA256SUMS
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: dist/*
